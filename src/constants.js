@@ -1,9 +1,13 @@
+import path from 'node:path';
+
 export const PUBLIC_DIRECTORIES = {
     images: 'public/img/',
     backups: 'backups/',
     sounds: 'public/sounds',
     extensions: 'public/scripts/extensions',
-    globalExtensions: 'public/scripts/extensions/third-party',
+    globalExtensions: globalThis.RENDER_PERSISTENCE
+        ? path.join(globalThis.RENDER_PERSISTENCE.directory, '_global-extensions')
+        : 'public/scripts/extensions/third-party',
 };
 
 export const SETTINGS_FILE = 'settings.json';

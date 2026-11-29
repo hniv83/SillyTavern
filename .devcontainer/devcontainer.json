@@ -1,0 +1,17 @@
+{
+  "name": "SillyTavern",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:24-bookworm",
+  "remoteUser": "node",
+  "postCreateCommand": "npm ci --no-audit --no-fund",
+  "forwardPorts": [8000],
+  "portsAttributes": {
+    "8000": {
+      "label": "SillyTavern (private)",
+      "onAutoForward": "notify",
+      "requireLocalPort": true
+    }
+  },
+  "otherPortsAttributes": {
+    "onAutoForward": "ignore"
+  }
+}

@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: sillytavern
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci --omit=dev --no-audit --no-fund
+    startCommand: node .render/start.js
+    healthCheckPath: /render-healthz
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.3
+      - key: SILLYTAVERN_RENDER_DB_URL
+        sync: false
+      - key: SILLYTAVERN_RENDER_DATA_KEY
+        sync: false
+      - key: SILLYTAVERN_BASICAUTHUSER_USERNAME
+        sync: false
+      - key: SILLYTAVERN_BASICAUTHUSER_PASSWORD
+        sync: false

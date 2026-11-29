@@ -101,11 +101,64 @@ http.globalAgent = new http.Agent({ keepAlive: cliArgs.enableKeepAlive });
 https.globalAgent = new https.Agent({ keepAlive: cliArgs.enableKeepAlive });
 
 const app = express();
+/** @type {ReturnType<typeof import('../.render/persistence.js').createRenderPersistence> | undefined} */
+const renderPersistence = globalThis.RENDER_PERSISTENCE;
+let renderReady = false;
+
+function reportPersistenceError(error) {
+    console.error('Render persistence failed:', error.code || error.name);
+    if (renderPersistence.isConflict(error)) {
+        renderReady = false;
+        // A replacement instance has the newer revision. Restart and restore it.
+        setTimeout(() => process.exit(1), 100).unref();
+    }
+}
 app.use(helmet({
     contentSecurityPolicy: false,
 }));
 app.use(compression());
 app.use(responseTime());
+
+if (renderPersistence) {
+    // Render terminates HTTPS at the edge and forwards the original scheme.
+    app.set('trust proxy', 1);
+    app.get('/render-healthz', (_request, response) => response.sendStatus(renderReady ? 204 : 503));
+}
+
+if (cliArgs.listen && cliArgs.basicAuthMode) {
+    app.use(basicAuthMiddleware);
+}
+
+if (renderPersistence) {
+    app.use((request, response, next) => {
+        response.set('Cache-Control', 'private, no-store');
+        if (['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return next();
+
+        const end = response.end.bind(response);
+        response.end = function (...args) {
+            if (response.destroyed) return response;
+            response.end = () => response;
+            renderPersistence.flush().then(() => {
+                if (!response.destroyed) end(...args);
+            }, error => {
+                reportPersistenceError(error);
+                if (response.headersSent) {
+                    response.destroy();
+                    return;
+                }
+
+                // Discard headers calculated for the original, uncommitted response.
+                for (const name of response.getHeaderNames()) response.removeHeader(name);
+                response.statusCode = 503;
+                response.setHeader('Cache-Control', 'no-store');
+                response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+                end('Could not confirm saving data. Please retry.');
+            });
+            return response;
+        };
+        next();
+    });
+}
 
 app.use(bodyParser.json({ limit: '500mb' }));
 app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));
@@ -138,10 +191,6 @@ if (corsEnabled) {
     app.use(cors(corsOptions));
 }
 
-if (cliArgs.listen && cliArgs.basicAuthMode) {
-    app.use(basicAuthMiddleware);
-}
-
 if (cliArgs.whitelistMode) {
     const whitelistMiddleware = await getWhitelistMiddleware();
     app.use(whitelistMiddleware);
@@ -157,6 +206,7 @@ app.use(cookieSession({
     name: getCookieSessionName(),
     sameSite: 'lax',
     httpOnly: true,
+    secure: renderPersistence ? true : undefined,
     maxAge: getSessionCookieAge(),
     secret: getCookieSecret(globalThis.DATA_ROOT),
 }));
@@ -239,6 +289,13 @@ app.get('/login', loginPageMiddleware);
 const webpackMiddleware = getWebpackServeMiddleware();
 app.use(webpackMiddleware);
 app.use(userCssMiddleware);
+app.get('/locales/lang.json', (_request, response, next) => {
+    const defaultLanguage = getConfigValue('defaultUiLanguage');
+    if (typeof defaultLanguage === 'string' && /^[a-z]{2}(-[a-z]{2})?$/.test(defaultLanguage)) {
+        response.set('X-SillyTavern-Default-Language', defaultLanguage);
+    }
+    next();
+});
 app.use(express.static(path.join(serverDirectory, 'public'), {}));
 
 // Public API
@@ -314,15 +371,27 @@ async function preSetupTasks() {
     const consoleTitle = process.title;
 
     let isExiting = false;
+    let persistenceTimer;
     const exitProcess = async () => {
         if (isExiting) return;
         isExiting = true;
+        renderReady = false;
+        clearInterval(persistenceTimer);
         await statsOnExit();
         if (typeof cleanupPlugins === 'function') {
             await cleanupPlugins();
         }
         diskCache.dispose();
         setWindowTitle(consoleTitle);
+        if (renderPersistence) {
+            try {
+                await renderPersistence.flush();
+                await renderPersistence.close();
+            } catch (error) {
+                reportPersistenceError(error);
+                process.exit(1);
+            }
+        }
         process.exit();
     };
 
@@ -352,6 +421,13 @@ async function preSetupTasks() {
 
     // Wait for frontend libs to compile
     await webpackMiddleware.runWebpackCompiler({ pruneCache: true });
+
+    if (renderPersistence) {
+        await renderPersistence.flush(true);
+        renderReady = true;
+        persistenceTimer = setInterval(() => renderPersistence.flush().catch(reportPersistenceError), 30_000);
+        persistenceTimer.unref();
+    }
 }
 
 /**
@@ -487,4 +563,9 @@ initUserStorage(globalThis.DATA_ROOT)
     .then(preSetupTasks)
     .then(apply404Middleware)
     .then(() => new ServerStartup(app, cliArgs).start())
-    .then(postSetupTasks);
+    .then(postSetupTasks)
+    .catch(error => {
+        if (!renderPersistence) throw error;
+        console.error('Render startup failed:', error.code || error.name);
+        process.exit(1);
+    });
