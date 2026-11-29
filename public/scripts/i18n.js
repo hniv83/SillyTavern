@@ -3,7 +3,9 @@ import { updateSecretDisplay } from './secrets.js';
 
 const storageKey = 'language';
 const overrideLanguage = localStorage.getItem(storageKey);
-const localeFile = String(overrideLanguage || navigator.language || navigator.userLanguage || 'en').toLowerCase();
+const browserLanguage = String(navigator.language || navigator.userLanguage || 'en').toLowerCase();
+const browserLocale = /^ar(?:-|$)/.test(browserLanguage) ? 'ar-sa' : browserLanguage;
+let localeFile = overrideLanguage?.toLowerCase() || browserLocale;
 var langs;
 // Don't change to let/const! It will break module loading.
 // eslint-disable-next-line prefer-const
@@ -276,7 +278,13 @@ function addLanguagesToDropdown() {
 }
 
 export async function initLocales() {
-    langs = await fetch('/locales/lang.json').then(response => response.json());
+    const response = await fetch('/locales/lang.json');
+    langs = await response.json();
+
+    const defaultLanguage = response.headers.get('X-SillyTavern-Default-Language');
+    const supportedDefault = langs.find(language => language.lang === defaultLanguage);
+    localeFile = overrideLanguage?.toLowerCase() || supportedDefault?.lang || browserLocale;
+
     localeData = await getLocaleData(localeFile);
     document.documentElement.lang = localeFile;
     applyLocale();

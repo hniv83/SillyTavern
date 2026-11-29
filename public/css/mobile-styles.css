@@ -654,3 +654,12 @@
         height: unset;
     }
 }
+
+/* iOS Safari zooms when focusing a text field with a font size below 16px. */
+@supports (-webkit-touch-callout: none) {
+    @media (pointer: coarse) {
+        #send_textarea {
+            font-size: max(16px, var(--mainFontSize));
+        }
+    }
+}
